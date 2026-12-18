@@ -15,6 +15,13 @@ const model = z
   .trim()
   .regex(/^[a-zA-Z0-9_.:-][a-zA-Z0-9_.:/@+-]{0,159}$/);
 const form = z.object({
+  id: z
+    .string()
+    .regex(/^hivecustom(?:[a-f0-9]{12})?$/)
+    .or(z.literal(""))
+    .default(""),
+  context: z.number().int().min(2).max(10000000).default(65536),
+  output: z.number().int().min(1).max(9999999).default(4096),
   name: z
     .string()
     .trim()
@@ -34,57 +41,83 @@ const form = z.object({
     .regex(/^[!-~]*$/),
   responses: z.boolean(),
 });
-const stored = z.object({ revision: z.string(), enabled: z.boolean(), profile: form.optional() });
+const stored = z.object({
+  revision: z.string(),
+  enabled: z.boolean(),
+  items: z.array(form).max(32),
+});
 type Stored = z.infer<typeof stored>;
 type Profile = z.infer<typeof form>;
 const edit = z.union([
-  z.object({ revision: z.string(), action: z.enum(["disable", "remove", "enable"]) }).strict(),
+  z.object({ revision: z.string(), action: z.enum(["disable", "enable"]) }).strict(),
+  z.object({ revision: z.string(), action: z.literal("remove"), id: z.string().min(1) }).strict(),
   form
     .extend({ revision: z.string(), action: z.enum(["save", "probe"]), noKey: z.boolean() })
     .strict(),
 ]);
-function publicView({ revision, enabled, profile: p }: Stored): ModelSource {
+function publicView({ revision, enabled, items }: Stored): ModelSource {
   return {
     revision,
     enabled,
-    ...(p
-      ? {
-          profile: {
-            name: p.name,
-            url: p.url,
-            models: p.models,
-            hasKey: !!p.key,
-            responses: p.responses,
-          },
-        }
-      : {}),
+    items: items.map(({ key, ...profile }) => ({ ...profile, hasKey: !!key })),
   };
 }
 function base(tool: ModelSourceTool, url: string) {
   return tool === "agy" || tool === "claude" ? url.replace(/\/v1$/i, "") : url;
 }
-function fresh(input: z.infer<typeof edit>, old: Stored): Stored | undefined {
+function fresh(
+  tool: ModelSourceTool,
+  input: z.infer<typeof edit>,
+  old: Stored,
+): Stored | { error: string } | { probe: Profile } {
   const revision = randomUUID();
-  if (!("url" in input)) {
-    if (input.action === "remove") return { revision, enabled: false };
-    if (!old.profile) return;
-    return { ...old, enabled: input.action === "enable", revision };
+  const invalid = { error: "invalid" };
+  if (input.action === "remove") {
+    const items = old.items.filter((p) => p.id !== input.id);
+    if (items.length === old.items.length) return invalid;
+    return { revision, items, enabled: old.enabled && !!items.length };
   }
+  if (!("url" in input)) {
+    if (!old.items.length) return invalid;
+    return { ...old, revision, enabled: input.action === "enable" };
+  }
+  if (input.responses && tool !== "dsh") return invalid;
+  if (input.context <= input.output) return { error: "limits" };
+  const previous = old.items.find((p) => p.id === input.id);
+  if (input.id && !previous) return invalid;
   const u = new URL(input.url);
   const local = ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
-  if (u.username || u.password || !(u.protocol === "https:" || (local && u.protocol === "http:")))
-    return;
+  if (
+    u.username ||
+    u.password ||
+    !(u.protocol === "https:" || (local && u.protocol === "http:")) ||
+    (input.noKey && !local)
+  )
+    return invalid;
   const url = u.href.replace(/\/+$/, "");
-  if (input.noKey && !local) return;
-  const key = input.noKey ? "" : input.key || (old.profile?.url === url ? old.profile.key : "");
-  if (!key && !input.noKey) return;
+  const key = input.noKey ? "" : input.key || (previous?.url === url ? previous.key : "");
+  if (!key && !input.noKey) return invalid;
   const models = [...new Set(input.models)];
-  if (!models.length && input.action === "save") return;
-  return {
-    revision,
-    enabled: true,
-    profile: { name: input.name, url, models, key, responses: input.responses },
+  const id = previous?.id ?? "hivecustom" + randomUUID().slice(-12);
+  const profile = {
+    id,
+    name: input.name,
+    url,
+    models,
+    key,
+    responses: input.responses,
+    context: input.context,
+    output: input.output,
   };
+  if (input.action === "probe") return { probe: profile };
+  if (!models.length) return invalid;
+  if (!previous && old.items.length >= (tool === "dsh" ? 32 : 1)) return { error: "limit" };
+  if (old.items.some((p) => p.id !== id && p.name.toLowerCase() === input.name.toLowerCase()))
+    return { error: "duplicate" };
+  const items = previous
+    ? old.items.map((p) => (p.id === id ? profile : p))
+    : [...old.items, profile];
+  return { revision, enabled: true, items };
 }
 
 /** Keys are only sent to the selected origin. This never runs a completion. */
@@ -149,9 +182,14 @@ export class ModelSources {
   }
   private read(tool: ModelSourceTool): Stored {
     try {
-      return stored.parse(JSON.parse(readFileSync(this.file(tool), "utf8")));
+      const data = JSON.parse(readFileSync(this.file(tool), "utf8"));
+      // Preserve a previously saved single provider and its model prefix.
+      if (!("items" in data))
+        data.items = data.profile ? [{ ...data.profile, id: "hivecustom" }] : [];
+      return stored.parse(data);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { revision: "0", enabled: false };
+      if ((e as NodeJS.ErrnoException).code === "ENOENT")
+        return { revision: "0", enabled: false, items: [] };
       throw new Error("Unreadable model source");
     }
   }
@@ -163,9 +201,9 @@ export class ModelSources {
     if (!input.success) return { error: "invalid" } as const;
     const old = this.read(tool);
     if (input.data.revision !== old.revision) return { error: "stale" } as const;
-    const next = fresh(input.data, old);
-    if (!next || (next.profile?.responses && tool !== "dsh")) return { error: "invalid" } as const;
-    if (input.data.action === "probe" && next.profile) return probe(tool, next.profile);
+    const next = fresh(tool, input.data, old);
+    if ("error" in next) return next;
+    if ("probe" in next) return probe(tool, next.probe);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const tmp = path.join(this.dir, next.revision + ".tmp");
     try {
@@ -178,13 +216,15 @@ export class ModelSources {
   }
   launch(tool: string) {
     if (!supportsModelSource(tool)) return;
-    const { enabled, profile: p } = this.read(tool);
+    const { enabled, items } = this.read(tool);
+    const [p] = items;
     if (!enabled || !p) return;
     const url = base(tool, p.url),
       key = p.key || "local-no-key";
-    const ids = p.models.map((m) =>
-      tool === "opencode" || tool === "dsh" ? "hivecustom/" + m : m,
-    );
+    const ids =
+      tool === "dsh"
+        ? items.flatMap((item) => item.models.map((id) => item.id + "/" + id))
+        : p.models.map((m) => (tool === "opencode" ? "hivecustom/" + m : m));
     const env: Record<string, string> = { HIVE_CUSTOM_MODELS: JSON.stringify(ids) };
     switch (tool) {
       case "agy":
@@ -244,22 +284,30 @@ export class ModelSources {
         });
         break;
       case "dsh":
-        Object.assign(env, {
-          HIVE_DSH_KEY: key,
-          HIVE_DSH_PROVIDER: JSON.stringify({
-            api: p.responses ? "openai-responses" : "openai-completions",
-            baseURL: url,
-            displayName: p.name,
-            apiKeyEnv: "HIVE_DSH_KEY",
-            models: p.models.map((id) => ({
-              id,
-              name: id,
-              input: ["text"],
-              contextWindow: 65536,
-              maxTokens: 4096,
-            })),
-          }),
-        });
+        env.HIVE_DSH_PROVIDERS = JSON.stringify(
+          Object.fromEntries(
+            items.map((item) => {
+              const apiKeyEnv = "HIVE_DSH_KEY_" + item.id.toUpperCase();
+              env[apiKeyEnv] = item.key || "local-no-key";
+              return [
+                item.id,
+                {
+                  api: item.responses ? "openai-responses" : "openai-completions",
+                  baseURL: item.url,
+                  displayName: item.name,
+                  apiKeyEnv,
+                  models: item.models.map((id) => ({
+                    id,
+                    name: item.name + " · " + id,
+                    input: ["text"],
+                    contextWindow: item.context,
+                    maxTokens: item.output,
+                  })),
+                },
+              ];
+            }),
+          ),
+        );
     }
     return { ids, env };
   }

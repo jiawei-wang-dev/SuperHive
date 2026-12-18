@@ -79,10 +79,10 @@ export function writeDshHivePatch(access: AgentAccessMode, home = superhiveHome(
 
 export function dshArgs(patchFile: string): string[] {
   const args = ["--profile", "acp", "--patch", patchFile];
-  const provider = process.env.HIVE_DSH_PROVIDER;
-  if (provider && process.env.HIVE_DSH_KEY) {
+  const provider = process.env.HIVE_DSH_PROVIDERS;
+  if (provider) {
     const content = JSON.stringify([
-      { id: "llm-pi-ai", config: { providers: { hivecustom: JSON.parse(provider) } } },
+      { id: "llm-pi-ai", config: { providers: JSON.parse(provider) } },
     ]);
     const extra = path.join(
       path.dirname(patchFile),

@@ -49,7 +49,7 @@ describe("dsh ACP profile", () => {
     dirs.push(home);
     const file = writeDshHivePatch("read-only", home);
     vi.stubEnv("HIVE_DSH_KEY", "fixture-only");
-    vi.stubEnv("HIVE_DSH_PROVIDER", JSON.stringify({ apiKeyEnv: "HIVE_DSH_KEY" }));
+    vi.stubEnv("HIVE_DSH_PROVIDERS", JSON.stringify({ hivecustom: { apiKeyEnv: "HIVE_DSH_KEY" } }));
     try {
       const args = dshArgs(file);
       expect(args.slice(0, 5)).toEqual(["--profile", "acp", "--patch", file, "--patch"]);
