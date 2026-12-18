@@ -7,11 +7,8 @@
 }
 
 .agent-cli {
-  margin-top: 8px;
-  padding: 12px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  background: var(--bg-subtle);
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-light);
   font-size: var(--text-sm);
 }
 
@@ -424,4 +421,53 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+.cli-more summary,
+.runtime-native summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  margin: 6px 0;
+  color: var(--text-secondary);
+}
+.runtime-native {
+  border-top: 1px solid var(--border-light);
+  padding-top: 10px;
+  margin-top: 16px;
+}
+.model-source {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  max-width: 540px;
+  border: 0;
+  padding: 0;
+  margin: 12px 0;
+  font-size: var(--text-sm);
+}
+.model-source legend {
+  font-weight: 600;
+  margin-bottom: 10px;
+  padding: 0;
+}
+.model-source label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.model-source .control {
+  width: 100%;
+  min-width: 0;
+}
+.model-choice,
+.model-source .model-local {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.model-source > button {
+  justify-self: start;
+}
+.model-source .settings-note {
+  margin: 0;
 }
